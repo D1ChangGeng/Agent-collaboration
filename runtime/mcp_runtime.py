@@ -17,6 +17,7 @@ from pydantic import ValidationError
 from runtime.communication_tools import NATIVE_COLLABORATION_TOOLS
 from runtime.connection_clock import presentation_metadata
 from runtime.delivery import DeliveryRejected
+from runtime.mcp_llm_projection import project_mcp_result_for_llm
 from runtime.errors import (
     AcceptanceGuardFailed,
     AuthorizationDenied,
@@ -31,6 +32,7 @@ from runtime.errors import (
 from runtime.machine_filesystem import FilesystemError
 from runtime.project_service import ProjectService
 from runtime.source import SourceError
+from runtime.swarm_domain import SwarmDomainError
 
 ARRAYS = frozenset({
     "handles", "constraints", "required_evidence", "include", "states", "kinds",
@@ -55,6 +57,9 @@ class McpRuntime:
         self.presentation_timezone = presentation_timezone
 
     def input_schema(self, name: str) -> dict[str, Any]:
+        from runtime.swarm_mcp_tools import V3_TOOL_SCHEMAS
+        if name in V3_TOOL_SCHEMAS:
+            return V3_TOOL_SCHEMAS[name]
         from runtime.communication_tools import DESCRIPTIONS, schema
         if name in DESCRIPTIONS or name in {"configure_team", "configure_root"}:
             return schema(name)
@@ -167,7 +172,8 @@ class McpRuntime:
                     raise InvalidToolArgument(field, "Choose entries from: " + json.dumps(allowed) + ".")
         if len(json.dumps(arguments, allow_nan=False, ensure_ascii=False).encode("utf-8")) > 65536:
             raise InvalidToolArgument("$", "Reduce the tool input to the 65536-byte UTF-8 JSON limit.")
-        if name in {"configure_root", "configure_team"}:
+        from runtime.swarm_mcp_tools import V3_SWARM_TOOL_NAMES
+        if name in {"configure_root", "configure_team"} or name in V3_SWARM_TOOL_NAMES:
             self._validate_configuration_value(arguments, schema, "$")
 
     @classmethod
@@ -283,11 +289,16 @@ class McpRuntime:
                 result = self._problem("invalid_arguments" if visible else "authorization_denied")
                 if visible:
                     result["data"].update(field=error.field, guidance=error.guidance)
+        except SwarmDomainError as error:
+            result = self._problem(error.code)
+            result["data"]["message"] = error.message
+            if error.details:
+                result["data"]["details"] = error.details
         except (ValueError, TypeError, KeyError, ValidationError):
             result = self._problem("invalid_arguments")
         except Exception:  # noqa: BLE001 - transport never exposes private backend errors
             result = self._problem("service_unavailable", retryable=True)
-        return {"content": [{"type": "text", "text": json.dumps(result, default=str)}],
+        return {"content": [{"type": "text", "text": project_mcp_result_for_llm(name, result)}],
                 "structuredContent": result, "isError": not result["ok"]}
 
     @staticmethod

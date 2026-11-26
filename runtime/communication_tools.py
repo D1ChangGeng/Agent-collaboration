@@ -243,3 +243,57 @@ def adopt_catalog(catalog):
                 "management_levels": ["client", "root", "route"], "ordinary_slot_is_management_level": False},
             "access_modes": {"owner": {"authorization": "trusted Client or bound Slot; live identity and project checks"},
                              "shared": {"authorization": "trusted caller binding and scoped, live Grants"}}}
+
+
+def adopt_v3_swarm_catalog(catalog):
+    """Replace legacy v2 management/discovery fragments with ACS v3.0 3 cohesive primitives."""
+    from runtime.swarm_mcp_tools import (
+        RETIRED_V2_TOOL_NAMES,
+        SERVER_INSTRUCTIONS_V3,
+        V3_SWARM_TOOL_NAMES,
+        v3_tool_definition,
+    )
+
+    adopted = adopt_catalog(catalog)
+    tools = {
+        name: definition
+        for name, definition in adopted["tools"].items()
+        if name not in RETIRED_V2_TOOL_NAMES
+    }
+    for name in V3_SWARM_TOOL_NAMES:
+        tools[name] = v3_tool_definition(name)
+
+    profiles = {}
+    for profile_name, items in adopted["profiles"].items():
+        filtered = [item for item in items if item not in RETIRED_V2_TOOL_NAMES and item in tools]
+        for v3_name in V3_SWARM_TOOL_NAMES:
+            if v3_name not in filtered:
+                filtered.append(v3_name)
+        profiles[profile_name] = filtered
+
+    groups = {
+        group_name: [tool for tool in items if tool not in RETIRED_V2_TOOL_NAMES and tool in tools]
+        for group_name, items in adopted.get("tool_groups", {}).items()
+    }
+    groups["swarm"] = list(V3_SWARM_TOOL_NAMES)
+    groups = {k: v for k, v in groups.items() if v}
+
+    result_types = dict(adopted.get("result_types", {}))
+    result_types["collab_overview"] = ["view", "caller", "machines", "harness_capacities", "project_anchors", "swarms", "pinned_swarms"]
+    result_types["delegation_receipt"] = ["closed", "swarm_id", "route_slug", "member", "member_handle", "mailbox_entry_id"]
+    result_types["swarm_action_result"] = ["action", "swarm", "route", "member", "message", "receipt", "swarms"]
+    used_types = {tool["result_type"] for tool in tools.values()}
+    result_types = {kind: fields for kind, fields in result_types.items() if kind in used_types}
+
+    return {
+        **adopted,
+        "schema_version": "acs-p3-mcp-tool-contract/1",
+        "surface_revision": "acs-swarm/3.0",
+        "server_instructions": SERVER_INSTRUCTIONS_V3,
+        "compatibility_aliases": {},
+        "retired_tools": sorted(RETIRED_V2_TOOL_NAMES),
+        "tools": tools,
+        "profiles": profiles,
+        "tool_groups": groups,
+        "result_types": result_types,
+    }

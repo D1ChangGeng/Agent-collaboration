@@ -25,6 +25,7 @@ from mcp_types import (
 from runtime.communication_notifications import due_publication_keys, publish_wake_hint
 from runtime.communication_tools import SERVER_INSTRUCTIONS
 from runtime.postgres_connection import connect
+from runtime.swarm_mcp_tools import SERVER_INSTRUCTIONS_V3
 
 INBOX = re.compile(r"acs://projects/([A-Za-z0-9][A-Za-z0-9._-]{0,127})/inbox\Z")
 
@@ -258,7 +259,22 @@ def create_project_server(runtime=None, *, runtime_provider=None):
         return ReadResourceResult.model_validate({"contents": [{"uri": str(params.uri),
             "mimeType": "application/json", "text": json.dumps(result[1], default=str)}]})
 
-    return _ProjectServer("agent-collaboration-runtime", version="0.1.0", instructions=SERVER_INSTRUCTIONS, lifespan=lifespan,
+    if runtime is not None:
+        catalog = getattr(getattr(runtime, "service", None), "catalog", {})
+        instructions = catalog.get("server_instructions")
+        if not instructions:
+            catalog_tools = catalog.get("tools", {})
+            if (
+                "collab_overview" in catalog_tools
+                and "delegate" in catalog_tools
+                and "swarm" in catalog_tools
+            ):
+                instructions = SERVER_INSTRUCTIONS_V3
+            else:
+                instructions = SERVER_INSTRUCTIONS
+    else:
+        instructions = SERVER_INSTRUCTIONS_V3
+    return _ProjectServer("agent-collaboration-runtime", version="0.1.0", instructions=instructions, lifespan=lifespan,
         on_list_tools=list_tools, on_call_tool=call_tool, on_list_resources=list_resources,
         on_read_resource=read_resource, on_subscribe_resource=subscribe, on_unsubscribe_resource=unsubscribe,
         on_subscriptions_listen=listen)

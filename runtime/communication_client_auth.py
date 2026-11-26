@@ -67,6 +67,6 @@ class ClientCursorAuthorization:
         return digest({"tenant": context.tenant_id, "authority": [context.authority_id, context.authority_incarnation],
             "principal": context.principal_ref, "grant": context.grant_ref, "selected_grant": bound.context.grant_ref,
             "slot": context.agent_slot_id, "trusted_client": context.trusted_client,
-            "profile": profile, "tool_scopes": {name: self.project_service.catalog["tools"][name]["security_scopes"] for name in sorted(tools)},
+            "profile": profile, "tool_scopes": {name: self.project_service._tool_metadata(name)["security_scopes"] for name in sorted(tools)},
             "address": self.project_service._communication_address(cursor, project),
             "namespace": namespace, "grant_chain": grants, "bindings": bindings, "roles": roles, "oauth": oauth})

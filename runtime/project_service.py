@@ -12,7 +12,7 @@ from typing import Any, ClassVar
 from runtime.agent_organization import organization_model, organization_projection
 from runtime.communication import CONTACTS, CommunicationActions
 from runtime.communication_management import CommunicationManagement
-from runtime.communication_tools import adopt_catalog
+from runtime.communication_tools import adopt_catalog, adopt_v3_swarm_catalog
 from runtime.errors import (
     AuthorizationDenied,
     IdempotencyConflict,
@@ -38,13 +38,13 @@ class ProjectService(RootManagement, CurrentProjectContext, CommunicationActions
     _page_result = staticmethod(page_result)
 
     IMPLEMENTED = frozenset({
-        'apply_patch', 'check_inbox', 'configure_project', 'configure_root', 'configure_team', 'create_route', 'edit_file',
+        'apply_patch', 'check_inbox', 'collab_overview', 'configure_project', 'configure_root', 'configure_team', 'create_route', 'delegate', 'edit_file',
         'filesystem_context', 'glob', 'grep', 'list_activity', 'list_collaborators',
         'list_connections', 'list_directory', 'list_files', 'list_harnesses',
         'list_messages', 'list_projects', 'list_routes', 'list_source_files',
         'list_sources', 'load_project', 'read_diff', 'read_file', 'read_message',
         'read_profile', 'read_resource', 'read_source', 'read_source_file', 'search_files',
-        'search_source_files', 'select_filesystem', 'send_message', 'update_route',
+        'search_source_files', 'select_filesystem', 'send_message', 'swarm', 'update_route',
         'wait_for_response', 'write_file'
     })
     DOMAIN_PERMISSIONS: ClassVar[dict[str, tuple[str, ...]]] = {
@@ -61,11 +61,15 @@ class ProjectService(RootManagement, CurrentProjectContext, CommunicationActions
     }
 
 
-    def __init__(self, service: SharedService, catalog: dict[str, Any], *, profile: str, sources=None):
+    def __init__(self, service: SharedService, catalog: dict[str, Any], *, profile: str, sources=None, v3_swarm: bool = True, swarm_facade=None):
         if profile not in catalog["profiles"]:
             raise ValueError("unknown Profile")
-        catalog = adopt_catalog(catalog)
+        internal_catalog = adopt_catalog(catalog)
+        catalog = adopt_v3_swarm_catalog(catalog) if v3_swarm else internal_catalog
         self.service, self.catalog, self.profile = service, catalog, profile
+        self.v3_swarm = v3_swarm
+        self._internal_catalog = internal_catalog
+        self._swarm_facade = swarm_facade
         self.sources = sources
         from runtime.filesystem_gateway import FilesystemGateway
         from runtime.filesystem_schema import ALL_TOOLS, definition
@@ -73,12 +77,50 @@ class ProjectService(RootManagement, CurrentProjectContext, CommunicationActions
         if service.authority.access_mode == "owner":
             self.catalog = {**catalog, "tools": dict(catalog["tools"]),
                             "profiles": {name:list(tools) for name,tools in catalog["profiles"].items()}}
-            for selected in ("root_manager", "operator"):
-                if "configure_project" not in self.catalog["profiles"][selected]:
-                    self.catalog["profiles"][selected].append("configure_project")
+            self._internal_catalog = {
+                **internal_catalog,
+                "tools": dict(internal_catalog["tools"]),
+                "profiles": {name: list(tools) for name, tools in internal_catalog["profiles"].items()},
+            }
+            if not v3_swarm:
+                for selected in ("root_manager", "operator"):
+                    if "configure_project" not in self.catalog["profiles"][selected]:
+                        self.catalog["profiles"][selected].append("configure_project")
             for name in ALL_TOOLS:
-                self.catalog["tools"][name] = definition(name)
+                tool_def = definition(name)
+                self.catalog["tools"][name] = tool_def
+                self._internal_catalog["tools"][name] = tool_def
         self.artifacts = getattr(service.authority, "_artifact_store", None)
+
+    def _tool_metadata(self, name: str) -> dict[str, Any]:
+        tool = self.catalog["tools"].get(name)
+        if tool is not None:
+            return tool
+        return self._internal_catalog["tools"][name]
+
+    @property
+    def swarm_facade(self):
+        if self._swarm_facade is None:
+            from runtime.swarm_domain import LocalSwarmRepository, SwarmDomainService
+            from runtime.swarm_federation import SwarmFederationService
+            from runtime.swarm_lifecycle import SwarmLifecycleService
+            from runtime.swarm_mcp_tools import SwarmToolFacade
+
+            repo = LocalSwarmRepository(":memory:")
+            domain = SwarmDomainService(repo)
+            lifecycle = SwarmLifecycleService(domain)
+            federation = SwarmFederationService(domain, lifecycle)
+            self._swarm_facade = SwarmToolFacade(domain, lifecycle, federation)
+        return self._swarm_facade
+
+    def _swarm_caller_context(self):
+        from runtime.swarm_mcp_tools import SwarmCallerContext
+
+        return SwarmCallerContext(
+            trusted_client=bool(self.context.trusted_client),
+            principal_ref=self.context.principal_ref,
+            session_ref=self.context.agent_slot_id,
+        )
 
     @property
     def context(self):
@@ -367,7 +409,7 @@ class ProjectService(RootManagement, CurrentProjectContext, CommunicationActions
             if project is None:
                 raise NotFound("project", project_id)
             command = self._command(authority, "project." + name, args)
-            for permission in ("profile." + self.profile, *self.catalog["tools"][name]["security_scopes"]):
+            for permission in ("profile." + self.profile, *self._tool_metadata(name)["security_scopes"]):
                 authority._authorize(command, cursor, permission)
             self._communication_address(cursor, project_id)
             return authority, (*project, self.context.grant_ref, self.context.agent_slot_id), command
@@ -379,7 +421,7 @@ class ProjectService(RootManagement, CurrentProjectContext, CommunicationActions
             "USING(tenant_id,project_id) WHERE p.tenant_id=%s AND p.project_id=%s "
             "AND p.state='active' AND m.principal_ref=%s AND m.profile=%s "
             "AND (%s::text IS NULL OR m.agent_slot_id=%s)"
-            + ("" if self.catalog["tools"][name]["annotations"].get("readOnlyHint") else " FOR UPDATE OF p"),
+            + ("" if self._tool_metadata(name)["annotations"].get("readOnlyHint") else " FOR UPDATE OF p"),
             (self.context.tenant_id, project_id, self.context.principal_ref, self.profile,
              self.context.agent_slot_id, self.context.agent_slot_id),
         )
@@ -396,7 +438,7 @@ class ProjectService(RootManagement, CurrentProjectContext, CommunicationActions
         anchor_authority.context = self.context
         anchor = self._command(anchor_authority, "project." + name, args)
         anchor_permissions = ["profile." + self.profile,
-                              *self.catalog["tools"][name]["security_scopes"],
+                              *self._tool_metadata(name)["security_scopes"],
                               *self.DOMAIN_PERMISSIONS.get(name, ())]
         for permission in anchor_permissions:
             anchor_authority._authorize(anchor, cursor, permission)
@@ -412,7 +454,7 @@ class ProjectService(RootManagement, CurrentProjectContext, CommunicationActions
         bound.context = replace(self.context, grant_ref=row[4])
         command = self._command(bound, "project." + name, args)
         permissions = ["profile." + self.profile,
-                       *self.catalog["tools"][name]["security_scopes"],
+                       *self._tool_metadata(name)["security_scopes"],
                        *self.DOMAIN_PERMISSIONS.get(name, ())]
         for permission in permissions:
             bound._authorize(command, cursor, permission)
@@ -427,7 +469,7 @@ class ProjectService(RootManagement, CurrentProjectContext, CommunicationActions
             "AND m.project_id=p.project_id AND m.principal_ref=%s AND m.profile=%s AND m.grant_ref=%s "
             "AND (%s::text IS NULL OR m.agent_slot_id=%s) "
             "WHERE p.tenant_id=%s AND p.project_id=%s AND p.state='active'"
-            + ("" if self.catalog["tools"][name]["annotations"].get("readOnlyHint") else " FOR UPDATE OF p"),
+            + ("" if self._tool_metadata(name)["annotations"].get("readOnlyHint") else " FOR UPDATE OF p"),
             (self.context.principal_ref, self.profile, self.context.grant_ref,
              self.context.agent_slot_id, self.context.agent_slot_id, self.context.tenant_id, project_id),
         )
@@ -503,7 +545,7 @@ class ProjectService(RootManagement, CurrentProjectContext, CommunicationActions
                 if name not in self.IMPLEMENTED or (self.sources is None and name in {
                         "list_files", "search_files", "read_file", "read_source", "read_diff"}):
                     continue
-                if name == "read_profile":
+                if name == "read_profile" or (self.v3_swarm and name in {"collab_overview", "delegate", "swarm"}):
                     available.append(name)
                     continue
                 if name == "list_projects":
@@ -559,6 +601,14 @@ class ProjectService(RootManagement, CurrentProjectContext, CommunicationActions
             raise ValueError("machine file tools require the configured owner service")
         if name == "read_profile":
             return self._profile_snapshot()
+        if name == "collab_overview":
+            return "observed", self.swarm_facade.collab_overview(args, caller_context=self._swarm_caller_context()), []
+        if name == "delegate":
+            return "committed", self.swarm_facade.delegate(args, caller_context=self._swarm_caller_context()), []
+        if name == "swarm":
+            data = self.swarm_facade.swarm(args, caller_context=self._swarm_caller_context())
+            state = "observed" if args.get("action") == "status" else "committed"
+            return state, data, []
         if name == "configure_root":
             return self._configure_root_entry(args, credential)
         if name == "list_connections":

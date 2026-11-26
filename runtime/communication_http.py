@@ -604,4 +604,12 @@ def create_communication_app(project_provider, *, service_factory=None, limits=N
 
     register_attachment_routes(app, service=service, result=result, run=_run, run_with_refresh=_run_with_refresh,
         contract=_contract, body_reader=_body, query=_query, limits=limits)
+    from runtime.swarm_http import register_swarm_routes
+
+    async def swarm_facade_provider(request: Request):
+        await service(request)
+        projects = request.state.project_service
+        return projects.swarm_facade, projects._swarm_caller_context()
+
+    register_swarm_routes(app, facade_provider=swarm_facade_provider, run=_run)
     return app
