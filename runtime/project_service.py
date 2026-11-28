@@ -32,6 +32,24 @@ from runtime.source import SourceChangedDuringSnapshot
 from runtime.surfaces import SharedService
 
 
+def ensure_shared_swarm_facade(authority: Any):
+    existing = getattr(authority, "_swarm_facade", None)
+    if existing is not None:
+        return existing
+    from runtime.swarm_domain import LocalSwarmRepository, SwarmDomainService
+    from runtime.swarm_federation import SwarmFederationService
+    from runtime.swarm_lifecycle import SwarmLifecycleService
+    from runtime.swarm_mcp_tools import SwarmToolFacade
+
+    repo = LocalSwarmRepository(":memory:")
+    domain = SwarmDomainService(repo)
+    lifecycle = SwarmLifecycleService(domain)
+    federation = SwarmFederationService(domain, lifecycle)
+    facade = SwarmToolFacade(domain, lifecycle, federation)
+    authority._swarm_facade = facade
+    return facade
+
+
 class ProjectService(RootManagement, CurrentProjectContext, CommunicationActions, CommunicationManagement, ManagementActions, RouteActions, ResourceActions):
     """Authenticated project adapter; never owns an alternate execution state."""
 
@@ -69,7 +87,12 @@ class ProjectService(RootManagement, CurrentProjectContext, CommunicationActions
         self.service, self.catalog, self.profile = service, catalog, profile
         self.v3_swarm = v3_swarm
         self._internal_catalog = internal_catalog
-        self._swarm_facade = swarm_facade
+        if swarm_facade is not None:
+            self._swarm_facade = swarm_facade
+            if getattr(service.authority, "_swarm_facade", None) is None:
+                service.authority._swarm_facade = swarm_facade
+        else:
+            self._swarm_facade = getattr(service.authority, "_swarm_facade", None)
         self.sources = sources
         from runtime.filesystem_gateway import FilesystemGateway
         from runtime.filesystem_schema import ALL_TOOLS, definition
@@ -101,16 +124,7 @@ class ProjectService(RootManagement, CurrentProjectContext, CommunicationActions
     @property
     def swarm_facade(self):
         if self._swarm_facade is None:
-            from runtime.swarm_domain import LocalSwarmRepository, SwarmDomainService
-            from runtime.swarm_federation import SwarmFederationService
-            from runtime.swarm_lifecycle import SwarmLifecycleService
-            from runtime.swarm_mcp_tools import SwarmToolFacade
-
-            repo = LocalSwarmRepository(":memory:")
-            domain = SwarmDomainService(repo)
-            lifecycle = SwarmLifecycleService(domain)
-            federation = SwarmFederationService(domain, lifecycle)
-            self._swarm_facade = SwarmToolFacade(domain, lifecycle, federation)
+            self._swarm_facade = ensure_shared_swarm_facade(self.service.authority)
         return self._swarm_facade
 
     def _swarm_caller_context(self):

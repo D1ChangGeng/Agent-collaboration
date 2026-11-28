@@ -1072,6 +1072,7 @@ class LocalSwarmRepository:
             "is_primary_write",
             "write_anchor_workspace",
             "worktree_path",
+            "session_ref",
             "resume_id",
             "runtime_state",
             "model",
@@ -1080,6 +1081,8 @@ class LocalSwarmRepository:
         bad = set(fields) - allowed
         if bad:
             raise ValueError(f"Unsupported member update fields: {sorted(bad)}")
+        if "runtime_state" in fields and fields["runtime_state"] not in RUNTIME_STATES:
+            raise ValueError(f"Unsupported runtime_state: {fields['runtime_state']!r}")
         fields = dict(fields)
         fields.setdefault("updated_at", utc_now_iso())
         if "is_primary_write" in fields:

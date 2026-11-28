@@ -92,22 +92,22 @@ export type Observation = {
   readonly "knowledge": "unknown" | "unsupported";
 } & {
   readonly "value"?: null;
-}) | ({
+}) | {
   readonly "knowledge": "observed" | "inferred";
-} & unknown)) & (({
+}) & (({
   readonly "knowledge": "observed" | "inferred";
 } & {
   readonly "observed_at"?: string;
   readonly "evidence_ref"?: string;
-}) | ({
+}) | {
   readonly "knowledge": "unknown" | "unsupported";
-} & unknown)) & (({
+}) & (({
   readonly "source": "pty_heuristic";
 } & {
   readonly "knowledge"?: "inferred";
-}) | ({
+}) | {
   readonly "source": "authority" | "native_api" | "authenticated_hook" | "none";
-} & unknown));
+});
 
 export type Capability = {
   readonly "name": string;
@@ -120,15 +120,15 @@ export type Capability = {
   readonly "support": "supported";
 } & {
   readonly "evidence_ref"?: string;
-}) | ({
+}) | {
   readonly "support": "unsupported" | "unknown";
-} & unknown)) & (({
+}) & (({
   readonly "availability": "available";
 } & {
   readonly "support"?: "supported";
-}) | ({
+}) | {
   readonly "availability": "temporarily_unavailable" | "unknown";
-} & unknown));
+});
 
 export type CapabilityScope = {
   readonly "adapter_id": string;
@@ -234,9 +234,9 @@ export type NativeReceipt = {
 } & {
   readonly "evidence_ref"?: string;
   readonly "operation_ref"?: string;
-}) | ({
+}) | {
   readonly "state": "not_requested" | "pending" | "deferred" | "submitting" | "rejected" | "unknown" | "unsupported" | "superseded";
-} & unknown));
+});
 
 export type Consumption = {
   readonly "state": "unobservable" | "not_observed" | "observed";
@@ -246,9 +246,9 @@ export type Consumption = {
   readonly "state": "observed";
 } & {
   readonly "evidence_ref"?: string;
-}) | ({
+}) | {
   readonly "state": "unobservable" | "not_observed";
-} & unknown));
+});
 
 export type ResponseFact = {
   readonly "present": boolean;
@@ -275,9 +275,9 @@ export type DeliveryFacts = {
   readonly "target_inbox_committed": true;
 } & {
   readonly "accepted_by_authority"?: true;
-}) | ({
+}) | {
   readonly "target_inbox_committed": false;
-} & unknown));
+});
 
 export type WaitOutcome = {
   readonly "state": "not_requested" | "satisfied" | "timed_out" | "interrupted";
@@ -335,15 +335,15 @@ export type RecoveryRequest = {
   readonly "action": "reconcile" | "retry_delivery";
 } & {
   readonly "operation_ref": string;
-}) | ({
+}) | {
   readonly "action": "inspect" | "resume_receiver" | "prepare_receiver" | "rebind_receiver";
-} & unknown)) & (({
+}) & (({
   readonly "action": "rebind_receiver";
 } & {
   readonly "target_endpoint_ref": string;
-}) | ({
+}) | {
   readonly "action": "inspect" | "reconcile" | "resume_receiver" | "prepare_receiver" | "retry_delivery";
-} & unknown));
+});
 
 export type ReadState = {
   readonly "conversation_id": string;
@@ -595,21 +595,21 @@ export type NativeAdmissionResult = {
   readonly "outcome": "accepted" | "queued" | "definitively_not_admitted";
 } & {
   readonly "evidence_ref"?: string;
-}) | ({
+}) | {
   readonly "outcome": "unknown" | "unsupported";
-} & unknown)) & (({
+}) & (({
   readonly "outcome": "definitively_not_admitted" | "unsupported";
 } & {
   readonly "effect_possible"?: false;
-}) | ({
+}) | {
   readonly "outcome": "accepted" | "queued" | "unknown";
-} & unknown)) & (({
+}) & (({
   readonly "outcome": "accepted" | "queued" | "unknown";
 } & {
   readonly "effect_possible"?: true;
-}) | ({
+}) | {
   readonly "outcome": "definitively_not_admitted" | "unsupported";
-} & unknown));
+});
 
 export type NativeSourceSession = {
   readonly "providerRef": string;

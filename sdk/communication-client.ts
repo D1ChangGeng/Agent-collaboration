@@ -22,10 +22,9 @@ function bounded(value: number, maximum: number): number {
 function projectIdentity(value: unknown, project: string): void {
   if (!value || typeof value !== "object") return;
   if ("project_id" in value && value.project_id !== project) throw new ClientContractError("project_identity");
-  for (const family of ["items", "conversations"]) {
-    if (family in value) {
-      const children: unknown = Reflect.get(value, family);
-      if (Array.isArray(children)) for (const child of children) projectIdentity(child, project);
+  for (const [key, children] of Object.entries(value)) {
+    if ((key === "items" || key === "conversations") && Array.isArray(children)) {
+      for (const child of children) projectIdentity(child, project);
     }
   }
 }

@@ -1,7 +1,11 @@
 """ACS v3.0 3 cohesive MCP primitives: collab_overview, delegate, swarm."""
 from __future__ import annotations
 
+import asyncio
+import threading
 import uuid
+from collections import deque
+from collections.abc import Callable
 from dataclasses import dataclass
 from typing import Any
 
@@ -183,6 +187,56 @@ class SwarmToolFacade:
         self.lifecycle = lifecycle
         self.federation = federation
         self.repo = domain.repo
+        self._events_lock = threading.RLock()
+        self._event_seq = 0
+        self._recent_events: deque[dict[str, Any]] = deque(maxlen=256)
+        self._subscribers: list[tuple[asyncio.AbstractEventLoop, asyncio.Queue[dict[str, Any]]]] = []
+
+    def publish_event(self, kind: str, payload: dict[str, Any] | None = None) -> dict[str, Any]:
+        with self._events_lock:
+            self._event_seq += 1
+            event = {
+                "seq": self._event_seq,
+                "kind": kind,
+                "timestamp": utc_now_iso(),
+                "payload": dict(payload or {}),
+            }
+            self._recent_events.append(event)
+            subscribers = list(self._subscribers)
+        stale: list[tuple[asyncio.AbstractEventLoop, asyncio.Queue[dict[str, Any]]]] = []
+        for loop, queue in subscribers:
+            if loop.is_closed():
+                stale.append((loop, queue))
+                continue
+            try:
+                loop.call_soon_threadsafe(queue.put_nowait, event)
+            except RuntimeError:
+                stale.append((loop, queue))
+        if stale:
+            with self._events_lock:
+                self._subscribers = [s for s in self._subscribers if s not in stale]
+        return event
+
+    def current_event_seq(self) -> int:
+        with self._events_lock:
+            return self._event_seq
+
+    def list_events_since(self, after_seq: int = 0) -> list[dict[str, Any]]:
+        with self._events_lock:
+            return [item for item in self._recent_events if int(item["seq"]) > after_seq]
+
+    def subscribe_events(self) -> tuple[asyncio.Queue[dict[str, Any]], Callable[[], None]]:
+        loop = asyncio.get_running_loop()
+        queue: asyncio.Queue[dict[str, Any]] = asyncio.Queue()
+        entry = (loop, queue)
+        with self._events_lock:
+            self._subscribers.append(entry)
+
+        def unsubscribe() -> None:
+            with self._events_lock:
+                self._subscribers = [item for item in self._subscribers if item is not entry]
+
+        return queue, unsubscribe
 
     def _default_project_id(
         self, requested: str | None, caller: SwarmCallerContext
@@ -326,6 +380,10 @@ class SwarmToolFacade:
             if not swarm_id:
                 raise SwarmDomainError("swarm_id is required when delegate close=True")
             receipt = self.lifecycle.archive_swarm(swarm_id)
+            self.publish_event(
+                "swarm.delegated",
+                {"swarm_id": swarm_id, "closed": True, "role": role, "harness": harness},
+            )
             return {
                 "closed": True,
                 "swarm_id": swarm_id,
@@ -410,7 +468,7 @@ class SwarmToolFacade:
             body=str(brief),
             mentions=[member.canonical_handle],
         )
-        return {
+        result = {
             "closed": False,
             "swarm_id": swarm.swarm_id,
             "route_slug": route_slug,
@@ -423,6 +481,20 @@ class SwarmToolFacade:
             "mailbox_entry_id": receipt.delivered_mailbox_ids[0] if receipt.delivered_mailbox_ids else None,
             "closeout_hint": {"tool": "delegate", "arguments": {"swarm_id": swarm.swarm_id, "role": role, "harness": harness, "close": True}},
         }
+        self.publish_event(
+            "swarm.delegated",
+            {
+                "swarm_id": swarm.swarm_id,
+                "closed": False,
+                "member_id": member.member_id,
+                "member_handle": member.canonical_handle,
+                "harness": harness,
+                "machine_id": machine_id,
+                "session_ref": worker_session,
+                "mailbox_entry_id": result["mailbox_entry_id"],
+            },
+        )
+        return result
 
     def swarm(
         self,
@@ -480,10 +552,15 @@ class SwarmToolFacade:
                 root_machine_id=str(args.get("machine_id") or "local"),
                 root_model=args.get("model"),
             )
-            return {
+            receipt = {
                 "action": "create",
                 **self.domain.get_swarm_snapshot(swarm.swarm_id),
             }
+            self.publish_event(
+                "swarm.created",
+                {"swarm_id": swarm.swarm_id, "project_id": project_id, "title": swarm.title},
+            )
+            return receipt
 
         swarm_id = args.get("swarm_id")
         if not swarm_id and action != "post":
@@ -513,6 +590,15 @@ class SwarmToolFacade:
                     lead_worktree_path=args.get("worktree_path"),
                 )
                 member = self.repo.get_member_by_handle(swarm_id, f"@{route.route_slug}")
+                self.publish_event(
+                    "swarm.member_added",
+                    {
+                        "swarm_id": swarm_id,
+                        "role_kind": "route",
+                        "route_slug": route.route_slug,
+                        "member_id": member.member_id if member else None,
+                    },
+                )
                 return {
                     "action": "add",
                     "route": route.as_dict(),
@@ -533,6 +619,16 @@ class SwarmToolFacade:
                 ownership="owned",
                 creator_role_kind=creator,
                 parent_route_slug=parent_route,
+            )
+            self.publish_event(
+                "swarm.member_added",
+                {
+                    "swarm_id": swarm_id,
+                    "role_kind": member.role_kind,
+                    "member_id": member.member_id,
+                    "canonical_handle": member.canonical_handle,
+                    "session_ref": member.session_ref,
+                },
             )
             return {"action": "add", "member": member.as_dict()}
 
@@ -558,6 +654,15 @@ class SwarmToolFacade:
                 confirm_cross_project=bool(args.get("confirm_cross_project", False)),
                 creator_role_kind=str(args.get("creator_role_kind") or "root"),
             )
+            self.publish_event(
+                "swarm.member_attached",
+                {
+                    "swarm_id": swarm_id,
+                    "member_id": member.member_id,
+                    "canonical_handle": member.canonical_handle,
+                    "session_ref": member.session_ref,
+                },
+            )
             return {"action": "attach", "member": member.as_dict()}
 
         if action == "detach":
@@ -565,6 +670,14 @@ class SwarmToolFacade:
             if not handle:
                 raise SwarmDomainError("member_handle is required for action 'detach'")
             member = self.federation.detach_member(swarm_id, handle)
+            self.publish_event(
+                "swarm.member_detached",
+                {
+                    "swarm_id": swarm_id,
+                    "member_id": member.member_id,
+                    "canonical_handle": member.canonical_handle,
+                },
+            )
             return {"action": "detach", "member": member.as_dict()}
 
         if action == "post":
@@ -580,19 +693,35 @@ class SwarmToolFacade:
                 origin_swarm_id=args.get("origin_swarm_id"),
                 reply_to_id=args.get("reply_to_id"),
             )
+            self.publish_event(
+                "board.message_posted",
+                {
+                    "swarm_id": receipt.swarm_id,
+                    "message_id": receipt.message.message_id,
+                    "sender_handle": receipt.message.sender_handle,
+                    "mailbox_entry_ids": list(receipt.delivered_mailbox_ids),
+                },
+            )
             return {"action": "post", **receipt.as_dict()}
 
         if action == "pin":
             pinned = True if args.get("pinned") is None else bool(args.get("pinned"))
-            return {"action": "pin", "swarm": self.federation.pin_swarm(swarm_id, pinned)}
+            swarm_dict = self.federation.pin_swarm(swarm_id, pinned)
+            self.publish_event("swarm.pinned", {"swarm_id": swarm_id, "pinned": pinned})
+            return {"action": "pin", "swarm": swarm_dict}
 
         if action == "archive":
             if args.get("route_slug"):
                 receipt = self.lifecycle.archive_route(swarm_id, str(args["route_slug"]))
             else:
                 receipt = self.lifecycle.archive_swarm(swarm_id, force=bool(args.get("force", False)))
+            self.publish_event(
+                "swarm.archived",
+                {"swarm_id": swarm_id, "route_slug": args.get("route_slug")},
+            )
             return {"action": "archive", "receipt": receipt.as_dict()}
 
         # delete
         receipt = self.lifecycle.delete_swarm(swarm_id, force=bool(args.get("force", False)))
+        self.publish_event("swarm.deleted", {"swarm_id": swarm_id})
         return {"action": "delete", "receipt": receipt.as_dict()}

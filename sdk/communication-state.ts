@@ -177,7 +177,7 @@ function eventPlane(kind: AcsEvent["kind"]): ProjectionPlane | null {
     case "conversation.updated": return "conversation";
     case "attachment.ready": return "attachment";
     case "native_link.changed": return "native_link";
-    default: return null;
+    case "permission.changed": case "resync.required": case "stream.end": return null;
   }
 }
 
@@ -294,6 +294,5 @@ export function reduceCommunication(state: CommunicationState, action: Communica
       if (resources.size + invalidations.size > state.limits.maxResources) return invalidate(state, "cache_capacity_exceeded");
       return { ...state, eventIds, resources, invalidations, cursors: { ...state.cursors, acs: stale ? state.cursors.acs : event.cursor } };
     }
-    default: throw new TypeError("Unknown communication state action");
   }
 }

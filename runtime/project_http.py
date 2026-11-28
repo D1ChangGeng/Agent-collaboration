@@ -252,6 +252,9 @@ def create_http_app(service, catalog, settings, *, sources=None, host="127.0.0.1
     # Only the operator-installed catalog may drive deterministic continuation;
     # an HTTP request's selected profile/catalog cannot replace it.
     service.authority._receiver_lifecycle_catalog = catalog
+    from runtime.project_service import ensure_shared_swarm_facade
+
+    ensure_shared_swarm_facade(service.authority)
     if any(b.profile not in catalog["profiles"] for b in settings.bindings):
         raise ValueError("OAuth binding refers to an unknown Profile")
     owns_client = client is None
